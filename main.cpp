@@ -1,10 +1,13 @@
 #define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <dwmapi.h>
 #include <psapi.h>
 #include <wrl.h>
 #include <WebView2.h>
 #include "import.hpp"
+#include "vault.hpp"
+#include "route.hpp"
 #include <map>
 #include <thread>
 #include <memory>
@@ -17,8 +20,34 @@ struct Tab{
     ComPtr<View> view;
     S url;
     bool sleeping=false;
+    bool audio=false;
 };
 HWND hwnd;
+HWND quickInput;
+WNDPROC inputProc;
+W pendingInput;
+bool submitted=false;
+bool shellReady=false;
+S launchUrl;
+std::vector<J> startupEvents;
+S utf8(const W& w){
+    S s(WideCharToMultiByte(CP_UTF8,0,w.data(),int(w.size()),nullptr,0,nullptr,nullptr),0);
+    WideCharToMultiByte(CP_UTF8,0,w.data(),int(w.size()),s.data(),int(s.size()),nullptr,nullptr);
+    return s;
+}
+W startupText(){
+    W w(GetWindowTextLength(quickInput)+1,0);
+    w.resize(GetWindowText(quickInput,w.data(),int(w.size())));return w;
+}
+LRESULT CALLBACK startupProc(HWND h,UINT m,WPARAM key,LPARAM l){
+    if(m==WM_KEYDOWN&&key==VK_RETURN){
+        pendingInput=startupText();submitted=!pendingInput.empty();
+        if(submitted)SendMessage(h,EM_SETREADONLY,TRUE,0);
+        return 0;
+    }
+    if(m==WM_CHAR&&key==VK_RETURN)return 0;
+    return CallWindowProc(inputProc,h,m,key,l);
+}
 fs::path home;
 ComPtr<ICoreWebView2Environment> env;
 Tab ui;
@@ -26,6 +55,14 @@ std::map<int,Tab> tabs;
 int current=0,panel=0,cpu=0;
 bool sleepMode=true, importing=false;
 bool smoke=false;
+bool bench=false,tor=false,proxyTest=false,watch=false;
+bool tabsTest=false;
+Route route;
+Vault vault;
+void timers(){
+    if(cpu||(watch&&!IsIconic(hwnd)))SetTimer(hwnd,1,2500,nullptr);
+    else KillTimer(hwnd,1);
+}
 HANDLE job;
 EventRegistrationToken token;
 W wide(const S& s){
@@ -43,6 +80,7 @@ S take(LPWSTR w){
 }
 S dump(const J& j){return j.dump(-1,' ',false,J::error_handler_t::replace);}
 void send(J j){
+    if(!shellReady&&!launchUrl.empty()){startupEvents.push_back(std::move(j));return;}
     if(smoke)std::ofstream(home/"events.log",std::ios::app)<<dump(j)<<"\n";
     if(ui.view)ui.view->PostWebMessageAsJson(wide(dump(j)).c_str());
 }
@@ -51,17 +89,21 @@ void layout(){
     RECT r{};
     GetClientRect(hwnd,&r);
     if(ui.ctl)ui.ctl->put_Bounds(r);
+    if(ui.ctl)ui.ctl->put_IsVisible(!IsIconic(hwnd));
     double scale=GetDpiForWindow(hwnd)/96.;
     r.left=LONG((52+panel)*scale+.5);
     r.top=LONG(86*scale+.5);
     for(auto& [id,t]:tabs){
         if(!t.ctl)continue;
-        bool visible=current==id;
+        bool visible=current==id&&(!IsIconic(hwnd)||!sleepMode);
         t.ctl->put_IsVisible(visible);
+        ComPtr<ICoreWebView2_19> memory;
+        if(SUCCEEDED(t.view.As(&memory)))memory->put_MemoryUsageTargetLevel(
+            !visible&&sleepMode?COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW:COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
         if(visible)t.ctl->put_Bounds(r);
         ComPtr<ICoreWebView2_3> v;
         if(SUCCEEDED(t.view.As(&v))){
-            if(visible||!sleepMode){
+            if(visible||!sleepMode||t.audio){
                 if(t.sleeping){
                     HRESULT resumed=v->Resume();
                     if(smoke)send({{"resumed",SUCCEEDED(resumed)!=0}});
@@ -118,7 +160,7 @@ void limit(int percent){
     if(!SetInformationJobObject(job,JobObjectCpuRateControlInformation,&rate,sizeof rate)){
         error("Windows не применила лимит CPU");return;
     }
-    cpu=percent;meter();
+    cpu=percent;timers();meter();
 }
 void report(int id,bool visit=false){
     if(!tabs.count(id))return;
@@ -154,8 +196,24 @@ void navigate(int id,S url){
             auto& t=tabs.at(id);
             t.ctl=c;c->get_CoreWebView2(&t.view);
             keys(c);
+            ComPtr<ICoreWebView2_8> audio;
+            if(SUCCEEDED(t.view.As(&audio))){
+                audio->add_IsDocumentPlayingAudioChanged(Callback<ICoreWebView2IsDocumentPlayingAudioChangedEventHandler>(
+                    [id](View* sender,IUnknown*){
+                        auto it=tabs.find(id);
+                        if(it==tabs.end()||it->second.view.Get()!=sender)return S_OK;
+                        ComPtr<ICoreWebView2_8> stream;
+                        BOOL playing=FALSE;
+                        if(SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&stream))))stream->get_IsDocumentPlayingAudio(&playing);
+                        it->second.audio=playing;
+                        send({{"audioId",id},{"playing",bool(playing)}});
+                        layout();return S_OK;
+                    }).Get(),&token);
+            }
             ComPtr<ICoreWebView2Settings> settings;t.view->get_Settings(&settings);
             settings->put_IsWebMessageEnabled(FALSE);
+            ComPtr<ICoreWebView2Settings4> forms;
+            if(SUCCEEDED(settings.As(&forms)))forms->put_IsPasswordAutosaveEnabled(FALSE);
             t.view->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
                 [id](View*,ICoreWebView2NavigationStartingEventArgs* a){
                     LPWSTR raw=nullptr;a->get_Uri(&raw);
@@ -171,7 +229,9 @@ void navigate(int id,S url){
             t.view->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
                 [id](View*,ICoreWebView2NavigationCompletedEventArgs* a){
                     BOOL ok=FALSE;a->get_IsSuccess(&ok);report(id,ok);
-                    send({{"done",id}});layout();return S_OK;
+                    send({{"done",id}});layout();
+                    if(proxyTest)PostQuitMessage(ok?5:0);
+                    return S_OK;
                 }).Get(),&token);
             t.view->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
                 [](View*,ICoreWebView2NewWindowRequestedEventArgs* a){
@@ -194,9 +254,32 @@ void command(J j){
     int id=j.value("id",0);
     View* v=tabs.count(id)?tabs.at(id).view.Get():nullptr;
     if(cmd=="ready"){
+        shellReady=true;
         if(smoke)SetTimer(hwnd,2,22000,nullptr);
         auto state=readJson(home/L"library.json");
-        send({{"state",state.is_object()?state:J::object()}});
+        if(quickInput){
+            if(!submitted)pendingInput=startupText();
+            DestroyWindow(quickInput);quickInput=nullptr;
+            ui.ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+        send({{"state",state.is_object()?state:J::object()},{"tor",tor},{"bench",bench},{"proxyTest",proxyTest},
+              {"pending",utf8(pendingInput)},{"submitted",submitted},{"initial",launchUrl}});
+        for(auto& event:startupEvents)send(event);
+        startupEvents.clear();
+    }else if(cmd=="vault"){
+        try{
+            auto result=vault.action(j);
+            if(j.at("op")=="lock")KillTimer(hwnd,3);
+            else SetTimer(hwnd,3,120000,nullptr);
+            send(result);
+        }catch(...){send({{"vaultError",true}});}
+    }else if(cmd=="tor"&&!tor){
+        if(!Route::launch())error("Не удалось открыть Tor");
+    }else if(cmd=="watch"){
+        watch=j.at("value");timers();if(watch)meter();
+    }else if(cmd=="testResults"&&tabsTest){
+        std::ofstream(home/"results.json")<<dump(J{{"controllers",tabs.size()},{"results",j.at("results")}});
+        PostMessage(hwnd,WM_CLOSE,0,0);
     }else if(cmd=="finish"&&smoke){
         PostMessage(hwnd,WM_CLOSE,0,0);
     }else if(cmd=="save"){
@@ -208,6 +291,13 @@ void command(J j){
     }else if(cmd=="layout"){
         current=id;panel=j.value("panel",0);layout();
     }else if(cmd=="go")navigate(id,j.at("url"));
+    else if(cmd=="discard"&&tabs.count(id)){
+        auto& t=tabs.at(id);
+        if(id!=current&&!t.audio&&t.ctl){
+            t.ctl->Close();tabs.erase(id);
+            send({{"discarded",id}});
+        }else send({{"retained",id}});
+    }
     else if(cmd=="close"&&tabs.count(id)){
         if(tabs[id].ctl)tabs[id].ctl->Close();
         tabs.erase(id);
@@ -242,6 +332,11 @@ HRESULT setup(HRESULT,Controller* c){
     settings->put_AreDefaultContextMenusEnabled(FALSE);
     settings->put_AreDevToolsEnabled(FALSE);
     settings->put_IsZoomControlEnabled(FALSE);
+    ComPtr<ICoreWebView2Settings4> forms;
+    if(SUCCEEDED(settings.As(&forms))){
+        forms->put_IsPasswordAutosaveEnabled(FALSE);
+        forms->put_IsGeneralAutofillEnabled(FALSE);
+    }
     ComPtr<ICoreWebView2Settings3> keysSettings;
     if(SUCCEEDED(settings.As(&keysSettings)))keysSettings->put_AreBrowserAcceleratorKeysEnabled(FALSE);
     ui.view->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
@@ -258,6 +353,22 @@ HRESULT setup(HRESULT,Controller* c){
         }).Get(),&token);
     auto h=FindResource(nullptr,MAKEINTRESOURCE(101),RT_RCDATA);
     S html((char*)LockResource(LoadResource(nullptr,h)),SizeofResource(nullptr,h));
+    if(tabsTest)html+=R"(<script>
+        let stage=0
+        host.addEventListener('message',({data:m})=>{
+            if(m.state){state.cap=4;go('http://127.0.0.1:18764/1')}
+            if(m.done&&stage===0){
+                if(tabs.length===2)tabs[1].protected=true
+                if(tabs.length<32)newTab('http://127.0.0.1:18764/'+(tabs.length+1))
+                else stage=1
+            }
+            if(stage===1&&tabs.filter(t=>t.rest).length===28){
+                stage=2;activate(tabs[0])
+            }else if(stage===2&&m.done===active.id){
+                stage=3;setTimeout(()=>post('testResults',{results:[tabs.length,tabs.filter(t=>t.rest).length,active.url,tabs[1].rest||false]}),400)
+            }
+        })
+    </script>)";
     if(smoke)html+=R"(<script>
         host.addEventListener('message',({data:m})=>{
             if(m.state){post('cpu',{value:50});go('http://127.0.0.1:18761/')}
@@ -267,10 +378,17 @@ HRESULT setup(HRESULT,Controller* c){
         })
     </script>)";
     ui.view->NavigateToString(wide(html).c_str());
-    SetTimer(hwnd,1,2500,nullptr);return S_OK;
+    return S_OK;
 }
 LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
     switch(m){
+        case WM_CTLCOLOREDIT:
+            if((HWND)l==quickInput){
+                static HBRUSH edit=CreateSolidBrush(RGB(17,43,44));
+                SetTextColor((HDC)w,RGB(242,255,252));SetBkColor((HDC)w,RGB(17,43,44));
+                return (LRESULT)edit;
+            }
+            break;
         case WM_GETMINMAXINFO:{
             auto dpi=GetDpiForWindow(h);
             ((MINMAXINFO*)l)->ptMinTrackSize={MulDiv(800,dpi,96),MulDiv(520,dpi,96)};
@@ -278,8 +396,19 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
         }
         case WM_APP:send({{"key",int(w)}});return 0;
         case WM_APP+1:{std::unique_ptr<J> j((J*)l);importing=false;send(*j);return 0;}
-        case WM_TIMER:if(w==2)DestroyWindow(h);else meter();return 0;
-        case WM_SIZE:if(hwnd&&w!=SIZE_MINIMIZED)layout();return 0;
+        case WM_TIMER:
+            if(w==2){if(proxyTest)PostQuitMessage(8);else DestroyWindow(h);}
+            else if(w==3){KillTimer(h,3);vault.lock();send({{"locked",true}});}
+            else if(w==4){if(route.process&&WaitForSingleObject(route.process,0)==WAIT_OBJECT_0)DestroyWindow(h);}
+            else meter();
+            return 0;
+        case WM_SIZE:
+            if(hwnd){
+                if(quickInput)MoveWindow(quickInput,(LOWORD(l)-460)/2,HIWORD(l)/3,460,38,TRUE);
+                if(w==SIZE_MINIMIZED){vault.lock();send({{"locked",true}});}
+                layout();timers();
+            }
+            return 0;
         case WM_DPICHANGED:{
             auto r=(RECT*)l;SetWindowPos(h,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);return 0;
         }
@@ -296,11 +425,29 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
         std::ofstream("result.json")<<dump(r);return 0;
     }
     smoke=W(args)==L"--smoke";
+    tabsTest=W(args)==L"--tabs-test";
+    if(tabsTest)home=fs::absolute(L"obj/tabs-test");
+    bench=W(args)==L"--bench";
+    if(bench)launchUrl="http://127.0.0.1:18762/";
+    else if(web(utf8(args)))launchUrl=utf8(args);
+    tor=W(args)==L"--tor";
+    proxyTest=W(args)==L"--proxy-test";
+    if(bench)home=fs::absolute(L"bench-data");
+    if(tor)home/=L"TorWindow";
+    if(proxyTest)home=fs::absolute(L"obj/proxy-test");
     if(smoke)home=fs::absolute(L"obj/demo");
     fs::create_directories(home);
-    auto mutex=CreateMutex(nullptr,FALSE,smoke?L"Local\\VetraDemo":L"Local\\VetraBrowser");
+    vault.init(home/L"vault.vtr");
+    auto mutex=CreateMutex(nullptr,FALSE,tabsTest?L"Local\\VetraTestTabs":tor?L"Local\\VetraTor":bench?L"Local\\VetraBench":proxyTest?L"Local\\VetraProxyTest":smoke?L"Local\\VetraDemo":L"Local\\VetraBrowser");
     if(GetLastError()==ERROR_ALREADY_EXISTS){
-        auto h=FindWindow(L"VetraFrame",nullptr);ShowWindow(h,SW_RESTORE);SetForegroundWindow(h);return 0;
+        auto h=FindWindow(L"VetraFrame",tor?L"Vetra · Tor":L"Vetra");ShowWindow(h,SW_RESTORE);SetForegroundWindow(h);return 0;
+    }
+    if(tor||proxyTest){
+        if(proxyTest)route.port=18763;
+        else if(!route.start(home/L"Data")){
+            MessageBox(nullptr,L"Нет доступа к tor\\tor.exe. Распакуйте весь архив Vetra.",L"Vetra",MB_ICONERROR);return 2;
+        }
+        if(!route.configure())return 3;
     }
     job=CreateJobObject(nullptr,nullptr);
     WNDCLASS wc{};wc.hInstance=instance;wc.lpfnWndProc=proc;wc.lpszClassName=L"VetraFrame";
@@ -309,7 +456,19 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     hwnd=CreateWindow(wc.lpszClassName,L"Vetra",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1280,820,nullptr,nullptr,instance,nullptr);
     BOOL dark=TRUE;DwmSetWindowAttribute(hwnd,20,&dark,sizeof dark);
     COLORREF color=RGB(9,24,26);DwmSetWindowAttribute(hwnd,35,&color,sizeof color);
-    ShowWindow(hwnd,smoke?SW_SHOWNOACTIVATE:SW_SHOW);
+    if(tor){SetWindowText(hwnd,L"Vetra · Tor");SetTimer(hwnd,4,3000,nullptr);}
+    if(proxyTest)SetTimer(hwnd,2,45000,nullptr);
+    ShowWindow(hwnd,(smoke||bench||proxyTest)?SW_SHOWNOACTIVATE:SW_SHOW);
+    if(!smoke&&!proxyTest&&!tabsTest&&launchUrl.empty()){
+        RECT r{};GetClientRect(hwnd,&r);
+        quickInput=CreateWindowEx(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL|WS_BORDER,
+            (r.right-460)/2,r.bottom/3,460,38,hwnd,nullptr,instance,nullptr);
+        SendMessage(quickInput,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
+        SendMessage(quickInput,EM_SETMARGINS,EC_LEFTMARGIN,12);
+        SendMessage(quickInput,0x1501,TRUE,(LPARAM)L"Vetra запускается. Введите адрес или запрос и нажмите Enter");
+        inputProc=(WNDPROC)SetWindowLongPtr(quickInput,GWLP_WNDPROC,(LONG_PTR)startupProc);
+        SetFocus(quickInput);
+    }
     if(smoke)SetTimer(hwnd,2,40000,nullptr);
     if(FAILED(CreateCoreWebView2EnvironmentWithOptions(nullptr,(home/L"Web").c_str(),nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
@@ -317,6 +476,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
                 if(!e)return fail();
                 env=e;
                 if(FAILED(e->CreateCoreWebView2Controller(hwnd,Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(setup).Get())))return fail();
+                if(!launchUrl.empty()){current=1;navigate(1,launchUrl);}
                 return S_OK;
             }).Get())))fail();
     MSG msg{};
@@ -326,3 +486,4 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     if(ui.ctl)ui.ctl->Close();
     ui={};env.Reset();CloseHandle(job);CloseHandle(mutex);CoUninitialize();return int(msg.wParam);
 }
+

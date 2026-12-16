@@ -9,9 +9,12 @@ jobs:
       - uses: actions/checkout@v5
       - run: ./build.ps1
       - run: python test_import.py
+      - run: ./build.ps1 -VaultTest
+      - run: ./package.ps1
       - uses: actions/upload-artifact@v6
         with:
           name: Vetra-x64
           path: |
             Vetra.exe
             *-LICENSE.txt
+            Vetra-Windows-x64.zip

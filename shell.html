@@ -26,6 +26,9 @@ header{height:40px;padding:4px 8px 0 0;gap:5px}
 .tab.on{box-shadow:inset 0 2px var(--a);background:var(--c);color:var(--ink)}
 .tab i{display:flex;padding:5px;border-radius:5px}
 .tab i:hover{background:#ffffff20}
+.tab.rest{opacity:.64;font-style:italic}
+.tab.rest svg:first-child{stroke-dasharray:3 3}
+.tab.playing{color:var(--a)}
 .tab svg{width:15px;height:15px}
 nav{height:46px;padding:3px 12px 6px 53px;gap:3px;border-bottom:1px solid var(--line)}
 form{border-radius:9px;gap:10px;padding:0 14px;background:var(--c);color:var(--muted);border:1px solid var(--line)}
@@ -69,6 +72,20 @@ select{background:var(--b);border-radius:7px;margin:10px 0}
 @media(max-height:560px){#date{margin-bottom:13px}#center{top:43%}#time{font-size:54px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .static *{animation:none!important;transition:none!important}
+aside{overflow-wrap:anywhere}
+.stack{display:grid;gap:8px;padding:0;border:0;margin:12px 0}
+.stack input,.secret:not(:empty){border-radius:7px;background:var(--b);padding:10px;height:auto;user-select:text}
+.stack input:focus{box-shadow:inset 0 0 0 1px var(--a)}
+.action{width:100%;margin-bottom:8px;background:var(--b);color:var(--a);overflow-wrap:anywhere}
+summary{cursor:pointer;padding:12px 0}
+#links button{max-width:155px}
+#links span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#links{gap:7px}
+#rail{overflow:auto;scrollbar-width:none;gap:5px}
+#rail button{flex:none}
+#toast{z-index:5}
+main{background:linear-gradient(var(--b),var(--c))}
+@media(max-height:590px){#links button{padding:7px}#links{max-height:88px;overflow:auto}}
 </style>
 <header><button id="brand" title="Vetra"></button><div id="tabs"></div><button id="add"></button></header>
 <nav><button id="back"></button><button id="next"></button><button id="reload"></button>
@@ -83,6 +100,8 @@ select{background:var(--b);border-radius:7px;margin:10px 0}
 'use strict'
 const $=s=>document.querySelector(s),host=window.chrome?.webview
 const paths={
+vault:'M3 4h18v16H3zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M3 8h2M3 16h2',
+route:'M12 2l9 4v6q0 6-9 10Q3 18 3 12V6zM8 12l3 3 5-6',
 logo:'M2 4h5l5 10 5-10h5L12 22z M10 3h4l-2 5z',
 plus:'M12 5v14M5 12h14',close:'M6 6l12 12M6 18L18 6',
 back:'M20 12H4l7-7M4 12l7 7',next:'M4 12h16l-7-7m7 7-7 7',
@@ -182,9 +201,10 @@ function sketch(canvas,index){
  for(let i=0;i<39000;i++){fill(i%2?'#ffffff10':'#0002');ctx.fillRect(rand()*w,rand()*h,rand()*2,1)}
 }
 
-let state={theme:0,marks:[],history:[],sleep:true,cpu:0,motion:true}
+let state={cap:8,pins:[],freq:{},hidden:[],theme:0,marks:[],history:[],sleep:true,cpu:0,motion:true}
 let tabs=[],active,serial=0,panel='',stats={},busy=false,timer,drawn=-1
-const labels={home:'Новая вкладка',cpu:'Ресурсы',marks:'Закладки',history:'История',theme:'Оформление',import:'Перенос данных'}
+const labels={vault:'Пароли',route:'Смена IP',home:'Новая вкладка',cpu:'Ресурсы',marks:'Закладки',history:'История',theme:'Оформление',import:'Перенос данных'}
+labels.pins='Виджеты'
 const post=(cmd,extra={})=>host?.postMessage({cmd,id:active?.id||0,...extra})
 const save=()=>post('save',{state})
 function note(text){
@@ -196,17 +216,24 @@ function theme(){
  for(let [k,v] of Object.entries({a,b,c}))document.documentElement.style.setProperty('--'+k,v)
  document.body.classList.toggle('static',!state.motion)
  $('#caption').textContent='0'+(state.theme+1)+'   /   '+name
- if(drawn!==state.theme)sketch($('#art'),drawn=state.theme)
+ drawArt()
 }
+function drawArt(){
+ if(drawn===state.theme||active?.url||document.hidden)return
+ cancelIdleCallback(artTask)
+ artTask=requestIdleCallback(()=>{if(!active?.url&&drawn!==state.theme)sketch($('#art'),drawn=state.theme)},{timeout:300})
+}
+document.onvisibilitychange=()=>{if(!document.hidden){clock();drawArt()}}
 function clock(){
  let date=new Date()
  $('#time').textContent=date.toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})
  $('#date').textContent=date.toLocaleDateString('ru',{weekday:'long',day:'numeric',month:'long'})
 }
-clock();setInterval(clock,10000)
+clock();setInterval(()=>{if(!document.hidden&&!active?.url)clock()},30000)
 function sync(){
  const main=$('main')
  main.hidden=!!active.url
+ if(!active.url){clock();drawArt();shortcuts()}
  main.style.left=panel?'362px':'52px'
  post('layout',{panel:panel?310:0})
  toolbar()
@@ -221,12 +248,30 @@ function toolbar(){
  button('#reload',active.loading?'close':'reload',active.loading?'Остановить':'Обновить',()=>post(active.loading?'stop':'reload'))
  $('#reload').disabled=!active.url
 }
+let tick=0
+function trimTabs(){
+ const live=tabs.filter(t=>t.url&&!t.rest&&!t.dropping)
+ if(state.cap&&live.length>state.cap){
+  let extra=live.length-state.cap
+  for(const t of live.filter(t=>t!==active&&!t.loading&&!t.playing&&!t.protected).sort((a,b)=>a.used-b.used)){
+   if(extra--<=0)break
+   t.dropping=true;post('discard',{id:t.id})
+  }
+ }
+ if($('#tabCount'))$('#tabCount').textContent='Загружено '+live.length+' из '+tabs.length
+}
+function restoreTab(t){
+ t.rest=false;t.el.classList.remove('rest')
+ t.id=++serial;t.loading=true;t.back=t.next=false
+ sync();post('go',{url:t.url})
+}
 function activate(t){
  document.activeElement?.blur()
- active=t
- for(const tab of tabs)tab.el.classList.toggle('on',tab===t)
+ active?.el.classList.remove('on')
+ active=t;t.used=++tick;t.el.classList.add('on')
  t.el.scrollIntoView({block:'nearest',inline:'nearest'})
- sync()
+ if(t.rest)restoreTab(t);else sync()
+ trimTabs()
 }
 function close(t){
  let i=tabs.indexOf(t)
@@ -242,6 +287,12 @@ function newTab(url=''){
  t.el.insertAdjacentHTML('beforeend','<span>Новая вкладка</span><i>'+icon('close')+'</i>')
  t.el.querySelector('i').onclick=e=>{e.stopPropagation();close(t)}
  t.el.onauxclick=e=>{if(e.button===1)close(t)}
+ t.el.oncontextmenu=e=>{
+  e.preventDefault();t.protected=!t.protected
+  t.el.style.borderBottom=t.protected?'2px solid var(--a)':''
+  note(t.protected?'Вкладка защищена от выгрузки':'Защита от выгрузки снята')
+  trimTabs()
+ }
  tabs.push(t);activate(t)
  if(url)go(url)
  else {$('#query').value='';$('#query').focus()}
@@ -255,10 +306,123 @@ function go(raw){
  document.activeElement.blur()
  active.url=s;active.loading=true
  active.el.querySelector('span').textContent=new URL(s).hostname
- sync();post('go',{url:s})
+ sync();post('go',{url:s});trimTabs()
+}
+let vaultRows=[],unlocked=false,exists=false,isTor=false,revealTimer,artTask
+function lockVault(){
+ clearTimeout(revealTimer)
+ unlocked=false;vaultRows=[]
+ post('vault',{op:'lock'})
+}
+function field(name,hint,type='text'){
+ const input=document.createElement('input')
+ input.name=name;input.type=type;input.placeholder=hint;input.required=true
+ input.autocomplete=type==='password'?'new-password':'off'
+ input.setAttribute('aria-label',hint);input.maxLength=1024
+ return input
+}
+function action(parent,title,fn){
+ const b=document.createElement('button');b.textContent=title;b.className='action';b.type='button';b.onclick=fn;parent.append(b);return b
+}
+function paragraph(parent,text){
+ let p=document.createElement('p');p.textContent=text;parent.append(p);return p
+}
+function entryForm(box,items,label,submit){
+ const f=document.createElement('form');f.className='stack';f.autocomplete='off'
+ for(const i of items)f.append(i)
+ const b=action(f,label,null);b.type='submit'
+ f.onsubmit=e=>{
+  e.preventDefault()
+  const data=Object.fromEntries(new FormData(f))
+  if(submit(data)!==false)f.reset()
+ }
+ box.append(f)
+}
+function vaultPanel(box){
+ function master(op,label){
+  const init=op!=='open'
+  const fields=[field('key',init?'Новый ключ от 12 символов':'Мастер-ключ','password')]
+  if(init){fields[0].minLength=12;fields.push(field('repeat','Повторите ключ','password'))}
+  entryForm(box,fields,label,({key,repeat})=>{
+   if(init&&(key!==repeat||Array.from(key).length<12)){note('Нужно не менее 12 символов. Проверьте совпадение ключей.');return false}
+   post('vault',{op,key})
+  })
+ }
+ if(!unlocked){
+  paragraph(box,exists?'Введите мастер-ключ. Хранилище блокируется при закрытии панели и через 2 минуты без команд.':'Придумайте длинный уникальный ключ. Восстановить пароли без него нельзя.')
+  master(exists?'open':'create',exists?'Открыть':'Создать хранилище')
+  return
+ }
+ action(box,'Заблокировать',lockVault)
+ for(let [index,row] of vaultRows.entries()){
+  let section=document.createElement('section');box.append(section)
+  let title=document.createElement('b');title.textContent=row.site;section.append(title)
+  paragraph(section,row.login)
+  let secret=document.createElement('div');secret.className='secret';section.append(secret)
+  action(section,'Показать на 10 секунд',()=>{
+   for(let el of box.querySelectorAll('.secret'))el.textContent=''
+   secret.id='shown';post('vault',{op:'show',index})
+   for(let el of box.querySelectorAll('.secret'))if(el!==secret)el.removeAttribute('id')
+  })
+  action(section,'Удалить',()=>{if(confirm('Удалить запись?'))post('vault',{op:'delete',index})})
+ }
+ let site=field('site','Сайт или название')
+ if(active.url)site.value=new URL(active.url).hostname
+ paragraph(box,'Новая запись')
+ entryForm(box,[site,field('login','Логин'),field('password','Пароль','password')],'Сохранить',d=>post('vault',{op:'add',...d}))
+ const details=document.createElement('details');details.innerHTML='<summary>Сменить мастер-ключ</summary>';box.append(details)
+ master('change','Сменить ключ')
+}
+function shortcuts(){
+ let links=$('#links')
+ links.replaceChildren()
+ const pins=state.pins.slice()
+ const seen=new Set(pins.map(i=>new URL(i.url).hostname))
+ for(let i of Object.values(state.freq).sort((a,b)=>b.count-a.count||b.last-a.last)){
+  if(pins.length>=6)break
+  if(!seen.has(i.name)&&!state.hidden.includes(i.name)){pins.push(i);seen.add(i.name)}
+ }
+ for(let [name,k,url] of [['YouTube','video','youtube.com'],['Telegram','chat','web.telegram.org'],['GitHub','code','github.com'],['Twitch','chat','twitch.tv']]){
+  if(pins.length>=4)break
+  if(!seen.has(url)&&!state.hidden.includes(url))pins.push({name,k,url:'https://'+url})
+ }
+ for(let item of pins){
+  let b=button(links,item.k||'web',item.url,()=>go(item.url))
+  const span=document.createElement('span');span.textContent=item.name;b.append(span)
+  b.oncontextmenu=e=>{
+   e.preventDefault()
+   if(!confirm('Скрыть виджет «'+item.name+'»?'))return
+   state.pins=state.pins.filter(i=>i.url!==item.url)
+   state.hidden.push(new URL(item.url).hostname);save();shortcuts()
+  }
+ }
+ button(links,'plus','Настроить виджеты',()=>openPanel('pins'))
+}
+function pinsPanel(box){
+ paragraph(box,'Сначала закреплённые сайты, затем часто посещаемые. Правая кнопка мыши скрывает виджет.')
+ entryForm(box,[field('name','Название'),field('url','Адрес сайта')],'Закрепить',d=>{
+  try{
+   let u=new URL(/^https?:\/\//i.test(d.url)?d.url:'https://'+d.url)
+   if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error()
+   d.url=u.href
+  }catch{note('Проверьте адрес');return false}
+  if(state.pins.length>=6){note('Можно закрепить до шести сайтов');return false}
+  state.pins.unshift(d);save();shortcuts();render()
+ })
+ state.pins.forEach((v,i)=>action(box,'Открепить · '+v.name,()=>{state.pins.splice(i,1);save();shortcuts();render()}))
+ action(box,'Сбросить частоту и скрытые сайты',()=>{state.freq={};state.hidden=[];save();shortcuts()})
+}
+function routePanel(box){
+ paragraph(box,isTor?'Это отдельное окно Tor. Подключение может занять несколько минут. Закройте окно, чтобы остановить Tor.':'Откройте отдельное окно с выходом через сеть Tor. Обычные вкладки продолжат работать напрямую.')
+ paragraph(box,'Бесплатно, без выбора страны. Маршрут может быть медленным или недоступным. Профиль хранится на диске. Это не Tor Browser.')
+ if(isTor)action(box,'Проверить подключение',()=>newTab('https://check.torproject.org/'))
+ else action(box,'Открыть окно Tor',()=>post('tor'))
 }
 function openPanel(k){
+ if(panel==='vault')lockVault()
  panel=panel===k?'':k
+ post('watch',{value:panel==='cpu'})
+ if(panel==='vault')post('vault',{op:'status'})
  if(panel)post('focus')
  render();sync()
 }
@@ -275,8 +439,14 @@ function render(){
  box.innerHTML='<div class="row"><h2>'+labels[panel]+'</h2></div>'
  button(box.firstChild,'close','Закрыть',()=>openPanel(panel))
  const append=s=>box.insertAdjacentHTML('beforeend',s)
+ if(panel==='vault')return vaultPanel(box)
+ if(panel==='route')return routePanel(box)
+ if(panel==='pins')return pinsPanel(box)
  if(panel==='cpu'){
   append('<section>Память процессов WebView2<div id="stat"></div><p>Сумма рабочих наборов. Общие страницы могут учитываться несколько раз.</p></section><section><label>Лимит CPU<select id="cpu"><option value="0">Выкл.</option><option value="10">10 %</option><option value="25">25 %</option><option value="50">50 %</option><option value="75">75 %</option></select></label><p id="coverage"></p></section><section><label class="row">Сон фоновых вкладок<input style="width:auto" type="checkbox" id="sleep"></label><p>Приостанавливает неактивные страницы для экономии памяти. Звук и уведомления могут остановиться.</p></section>')
+  append('<section><label>Вкладок в памяти<select id="cap"><option>4</option><option>8</option><option>16</option><option>32</option><option value="0">Без лимита</option></select></label><p id="tabCount"></p><p>Старые вкладки загружаются заново. Введённые данные могут потеряться. Правый клик по вкладке защищает её от выгрузки. Вкладки со звуком остаются в памяти.</p></section>')
+  $('#cap').value=state.cap;$('#cap').onchange=e=>{state.cap=+e.target.value;save();trimTabs()}
+  trimTabs()
   $('#cpu').value=state.cpu;$('#sleep').checked=state.sleep
   $('#cpu').onchange=e=>{state.cpu=+e.target.value;post('cpu',{value:state.cpu});save();metric()}
   $('#sleep').onchange=e=>{state.sleep=e.target.checked;post('sleep',{value:state.sleep});save()}
@@ -325,8 +495,38 @@ function render(){
  }
 }
 function receive(m){
+ if(m.discarded||m.retained||m.audioId){
+  const t=tabs.find(x=>x.id===(m.discarded||m.retained||m.audioId))
+  if(!t)return
+  if(m.audioId){t.playing=m.playing;t.el.classList.toggle('playing',t.playing);trimTabs();return}
+  t.dropping=false
+  if(m.discarded){
+   t.rest=true;t.el.classList.add('rest')
+   if(active===t)restoreTab(t)
+   trimTabs()
+  }
+  return
+ }
+ if(m.vaultError){note('Проверьте ключ и доступ к файлу хранилища.');return}
+ if(m.locked||m.vault){
+  vaultRows=m.vault||[];unlocked=!!m.unlocked;exists=m.exists??exists
+  if(panel==='vault')render()
+  return
+ }
+ if(m.reveal!==undefined){
+  const el=$('#shown');if(el&&unlocked){el.textContent=m.reveal;clearTimeout(revealTimer);revealTimer=setTimeout(()=>el.textContent='',10000)}
+  return
+ }
  if(m.state){
-  Object.assign(state,m.state);theme();newTab()
+  isTor=!!m.tor
+  Object.assign(state,m.state);newTab(m.proxyTest?'http://127.0.0.1:18762/':'')
+  if(m.initial){active.url=m.initial;active.loading=true;sync()}
+  theme()
+  if(m.pending){
+   if(m.submitted)go(m.pending)
+   else {$('#query').value=m.pending;$('#query').focus()}
+  }
+  if(isTor)$('#caption').textContent='TOR   /   ОТДЕЛЬНЫЙ ПРОФИЛЬ'
   post('sleep',{value:state.sleep});if(state.cpu)post('cpu',{value:state.cpu})
  }
  if(m.open)newTab(m.open)
@@ -358,12 +558,16 @@ function receive(m){
   Object.assign(t,m)
   t.el.title=m.title||m.url;t.el.querySelector('span').textContent=t.el.title
   if(m.visit){
+   let u=new URL(m.url),name=u.hostname
+   if(!u.username&&!u.password)state.freq['@'+name]={name,url:u.origin,count:(state.freq['@'+name]?.count||0)+1,last:Date.now()}
+   if(!active.url)shortcuts()
    state.history=[{url:m.url,title:m.title||m.url},...state.history.filter(i=>i.url!==m.url)].slice(0,20000)
    save()
    if(panel==='history')render()
   }
  }
  if(m.done||m.loading)t.loading=!!m.loading
+ if(m.done)trimTabs()
  if(t===active)toolbar()
 }
 button('#brand','logo','Новая вкладка',()=>newTab())
@@ -378,6 +582,7 @@ button('#star','marks','Изменить закладки',()=>{
  toolbar();save();if(panel==='marks')render()
 })
 for(let [k,name] of Object.entries(labels)){
+ if(k==='pins')continue
  let b=button($('#rail'),k,name,()=>k==='home'?newTab():openPanel(k))
  b.dataset.k=k
  if(k==='theme')b.style.marginTop='auto'
@@ -385,11 +590,9 @@ for(let [k,name] of Object.entries(labels)){
 $('#search').insertAdjacentHTML('afterbegin',icon('search'))
 button('#submit','next','Найти',()=>{})
 for(let f of ['#search','#address'])$(f).onsubmit=e=>{e.preventDefault();go($(f+' input').value)}
+$('#tabs').onwheel=e=>{if(e.deltaY){e.preventDefault();$('#tabs').scrollLeft+=e.deltaY}}
 $('#url').onfocus=e=>e.target.select()
 $('#url').onblur=()=>$('#url').value=active?.url||''
-for(let [name,k,url] of [['YouTube','video','youtube.com'],['Telegram','chat','web.telegram.org'],['GitHub','code','github.com'],['Twitch','chat','twitch.tv']]){
- let b=button($('#links'),k,name,()=>go(url));b.append(name)
-}
 document.onkeydown=e=>{if(e.key==='Escape'){if(panel)openPanel(panel);document.activeElement.blur()}}
 if(host){host.addEventListener('message',e=>receive(e.data));post('ready')}else receive({state:{}})
 </script></html>
