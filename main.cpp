@@ -25,6 +25,7 @@ Tab ui;
 std::map<int,Tab> tabs;
 int current=0,panel=0,cpu=0;
 bool sleepMode=true, importing=false;
+bool smoke=false;
 HANDLE job;
 EventRegistrationToken token;
 W wide(const S& s){
@@ -41,7 +42,10 @@ S take(LPWSTR w){
     return s;
 }
 S dump(const J& j){return j.dump(-1,' ',false,J::error_handler_t::replace);}
-void send(J j){if(ui.view)ui.view->PostWebMessageAsJson(wide(dump(j)).c_str());}
+void send(J j){
+    if(smoke)std::ofstream(home/"events.log",std::ios::app)<<dump(j)<<"\n";
+    if(ui.view)ui.view->PostWebMessageAsJson(wide(dump(j)).c_str());
+}
 void error(S why){send({{"error",why}});}
 void layout(){
     RECT r{};
@@ -66,6 +70,7 @@ void layout(){
                         if(tabs.count(id)){
                             auto& t=tabs.at(id);
                             t.sleeping=ok;
+                            if(smoke)send({{"suspended",bool(ok)}});
                             if(ok&&(current==id||!sleepMode))layout();
                         }
                         return S_OK;
@@ -225,7 +230,8 @@ HRESULT setup(HRESULT,Controller* c){
     settings->put_AreDefaultContextMenusEnabled(FALSE);
     settings->put_AreDevToolsEnabled(FALSE);
     settings->put_IsZoomControlEnabled(FALSE);
-    settings->put_AreBrowserAcceleratorKeysEnabled(FALSE);
+    ComPtr<ICoreWebView2Settings3> keysSettings;
+    if(SUCCEEDED(settings.As(&keysSettings)))keysSettings->put_AreBrowserAcceleratorKeysEnabled(FALSE);
     ui.view->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
         [](View*,ICoreWebView2NavigationStartingEventArgs* a){
             static bool first=true;
@@ -240,6 +246,12 @@ HRESULT setup(HRESULT,Controller* c){
         }).Get(),&token);
     auto h=FindResource(nullptr,MAKEINTRESOURCE(101),RT_RCDATA);
     S html((char*)LockResource(LoadResource(nullptr,h)),SizeofResource(nullptr,h));
+    if(smoke)html+=R"(<script>
+        setTimeout(()=>{post('cpu',{value:50});go('http://127.0.0.1:18761/')},1500)
+        setTimeout(()=>newTab(),5000)
+        setTimeout(()=>activate(tabs[0]),8500)
+        setTimeout(()=>post('cpu',{value:0}),10500)
+    </script>)";
     ui.view->NavigateToString(wide(html).c_str());
     SetTimer(hwnd,1,2500,nullptr);return S_OK;
 }
@@ -252,7 +264,7 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
         }
         case WM_APP:send({{"key",int(w)}});return 0;
         case WM_APP+1:{std::unique_ptr<J> j((J*)l);importing=false;send(*j);return 0;}
-        case WM_TIMER:meter();return 0;
+        case WM_TIMER:if(w==2)DestroyWindow(h);else meter();return 0;
         case WM_SIZE:if(hwnd&&w!=SIZE_MINIMIZED)layout();return 0;
         case WM_DPICHANGED:{
             auto r=(RECT*)l;SetWindowPos(h,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);return 0;
@@ -269,9 +281,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
         J r=J::array({importProfiles("fixtures/Chrome",false),importProfiles("fixtures/Firefox",true)});
         std::ofstream("result.json")<<dump(r);return 0;
     }
-    if(W(args)==L"--demo")home=fs::absolute(L"obj/demo");
+    smoke=W(args)==L"--smoke";
+    if(smoke)home=fs::absolute(L"obj/demo");
     fs::create_directories(home);
-    auto mutex=CreateMutex(nullptr,FALSE,W(args)==L"--demo"?L"Local\\VetraDemo":L"Local\\VetraBrowser");
+    auto mutex=CreateMutex(nullptr,FALSE,smoke?L"Local\\VetraDemo":L"Local\\VetraBrowser");
     if(GetLastError()==ERROR_ALREADY_EXISTS){
         auto h=FindWindow(L"VetraFrame",nullptr);ShowWindow(h,SW_RESTORE);SetForegroundWindow(h);return 0;
     }
@@ -282,7 +295,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     hwnd=CreateWindow(wc.lpszClassName,L"Vetra",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1280,820,nullptr,nullptr,instance,nullptr);
     BOOL dark=TRUE;DwmSetWindowAttribute(hwnd,20,&dark,sizeof dark);
     COLORREF color=RGB(9,24,26);DwmSetWindowAttribute(hwnd,35,&color,sizeof color);
-    ShowWindow(hwnd,SW_SHOW);
+    ShowWindow(hwnd,smoke?SW_SHOWNOACTIVATE:SW_SHOW);
+    if(smoke)SetTimer(hwnd,2,18000,nullptr);
     if(FAILED(CreateCoreWebView2EnvironmentWithOptions(nullptr,(home/L"Web").c_str(),nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [](HRESULT,ICoreWebView2Environment* e){
