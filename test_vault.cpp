@@ -17,11 +17,17 @@ int main(){
     S key="Мой длинный ключ 12345",other="A different passphrase",pwd="dummy-secret-value";
     run({{"op","create"},{"key",key}});
     run({{"op","add"},{"site","example.test"},{"login","tester"},{"password",pwd}});
+    S csv="name,url,username,password,note\r\nTest,https://example.test,user,\"p,as\"\"s\",x\r\n";
+    assert(v.importCsv(csv)==1&&v.importCsv(csv)==0);
+    S firefox="\"url\",\"username\",\"password\",\"guid\"\n\"https://site.test\",\"name\",\"пароль\",\"1\"";
+    assert(v.importCsv(firefox)==1);
     v.lock();
     assert(rejected({{"op","open"},{"key",other}}));
     auto closed=run({{"op","show"},{"index",0}});
     assert(!closed.contains("reveal")&&!closed.at("unlocked").get<bool>());
     run({{"op","open"},{"key",key}});
+    assert(run({{"op","show"},{"index",1}}).at("reveal")=="p,as\"s");
+    assert(run({{"op","show"},{"index",2}}).at("reveal")=="пароль");
     assert(run({{"op","show"},{"index",0}}).at("reveal")==pwd);
     run({{"op","change"},{"key",other}});v.lock();
     assert(rejected({{"op","open"},{"key",key}}));

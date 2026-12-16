@@ -11,7 +11,7 @@
 #include "update_key.hpp"
 
 namespace updates {
-constexpr int build=3;
+constexpr int build=4;
 constexpr size_t maxZip=96*1024*1024;
 inline void require(bool b){if(!b)throw std::runtime_error("update");}
 inline S decode(const S& input){
