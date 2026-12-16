@@ -1,6 +1,7 @@
 #pragma once
 #include <winsqlite/winsqlite3.h>
 #include <set>
+#include <vector>
 #include <fstream>
 #include <filesystem>
 #include <json.hpp>
@@ -41,14 +42,16 @@ J importProfiles(fs::path root,bool firefox){
         sqlite3_close(db);
     };
     std::error_code ec;
-    for(auto& d:fs::directory_iterator(root,ec)){
-        auto dir=d.path();
+    std::vector<fs::path> dirs;
+    if(!firefox&&(fs::exists(root/"Bookmarks")||fs::exists(root/"History")))dirs.push_back(root);
+    for(auto& d:fs::directory_iterator(root,ec))dirs.push_back(d.path());
+    for(auto& dir:dirs){
         if(firefox){
             auto p=dir/"places.sqlite";
             if(!fs::exists(p))continue;
             query(p,"marks","SELECT p.url,b.title FROM moz_bookmarks b JOIN moz_places p ON b.fk=p.id WHERE b.type=1 ORDER BY b.dateAdded DESC LIMIT 10000");
             query(p,"history","SELECT url,title FROM moz_places WHERE last_visit_date IS NOT NULL AND hidden=0 ORDER BY last_visit_date DESC LIMIT 10000");
-        }else if(dir.filename()==L"Default"||dir.filename().wstring().starts_with(L"Profile ")){
+        }else if(dir==root||dir.filename()==L"Default"||dir.filename().wstring().starts_with(L"Profile ")){
             if(fs::exists(dir/"Bookmarks")){
                 auto doc=readJson(dir/"Bookmarks");
                 auto walk=[&](auto& self,const J& node)->void{

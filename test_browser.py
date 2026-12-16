@@ -16,13 +16,17 @@ class Page(BaseHTTPRequestHandler):
 with HTTPServer(('127.0.0.1',18761),Page) as server, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     threading.Thread(target=server.serve_forever,daemon=True).start()
     subprocess.run([Path(__file__).with_name('Vetra.exe').resolve(),'--smoke'],
-                   cwd=tmp,timeout=75,check=True)
+                   cwd=tmp,timeout=255,check=True)
     server.shutdown()
     events = [json.loads(line) for line in (Path(tmp)/'obj/demo/events.log').read_text(encoding='utf8').splitlines()]
     print(events)
+    state=json.loads((Path(tmp)/'obj/demo/library.json').read_text(encoding='utf8'))
+    assert [state[k] for k in ('cpu','cap','ramValue','unit')]==[37,7,1.5,'ГБ']
+    assert [e['pageVisible'] for e in events if 'pageVisible' in e]==[True,True]
+    assert any(e.get('visit') and e['url']=='http://127.0.0.1:18761/start' for e in events)
     assert any(e.get('visit') and e['url']=='http://127.0.0.1:18761/' for e in events)
     assert any(e.get('suspended') for e in events)
     assert any(e.get('limited',0)>0 for e in events)
     assert any(e.get('resumed') for e in events)
     assert [e['limited'] for e in events if 'limited' in e][-1]==0
-    print('Navigation, background suspension and CPU job passed')
+    print('Search form, address bar, visible page, limits, background suspension and CPU job passed')

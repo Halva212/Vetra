@@ -1,4 +1,4 @@
-param([int]$Build=3, [string]$Tag='v0.2.0', [string]$Output='channel.json')
+param([int]$Build=4, [string]$Tag='v0.2.1', [string]$Output='channel.json')
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $key=[System.Security.Cryptography.CngKey]::Open('Vetra.Release.Signing.v1')

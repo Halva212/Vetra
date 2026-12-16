@@ -1,4 +1,5 @@
 #pragma once
+#include "csv.hpp"
 #include <bcrypt.h>
 #include <array>
 #pragma comment(lib,"bcrypt.lib")
@@ -71,6 +72,18 @@ public:
         entries.clear();opened=false;
     }
     ~Vault(){lock();}
+    bool isOpen() const{return opened;}
+    size_t importCsv(S& input){
+        if(!opened)throw std::runtime_error("locked");
+        auto rows=entries;
+        std::set<std::pair<S,S>> known;
+        for(auto& row:entries)known.emplace(row.at("site").get<S>(),row.at("login").get<S>());
+        for(auto& row:parsePasswords(input))
+            if(known.emplace(row.at("site").get<S>(),row.at("login").get<S>()).second)rows.push_back(std::move(row));
+        auto count=rows.size()-entries.size();
+        if(count){persist(rows,secret,salt);entries.swap(rows);}
+        return count;
+    }
     J action(J& msg){
         S op=msg.at("op");
         if(op=="lock")lock();

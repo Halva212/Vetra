@@ -83,9 +83,15 @@ summary{cursor:pointer;padding:12px 0}
 #links{gap:7px}
 #rail{overflow:auto;scrollbar-width:none;gap:5px}
 #rail button{flex:none}
-#toast{z-index:5}
+#toast{z-index:5;bottom:auto;top:3px;max-width:calc(100vw - 130px);padding:7px 12px;pointer-events:none}
 main{background:linear-gradient(var(--b),var(--c))}
 @media(max-height:590px){#links button{padding:7px}#links{max-height:88px;overflow:auto}}
+#limits label input{margin-top:5px}
+#limits .row input{margin:0}
+#limits .row select{width:90px}
+#coverage,#tabCount,#ramInfo{color:var(--muted);font-size:13px;margin:0}
+#limits p{line-height:1.3}
+button,form,.tab,#links button,#search{border-radius:var(--radius,10px)}
 </style>
 <header><button id="brand" title="Vetra"></button><div id="tabs"></div><button id="add"></button></header>
 <nav><button id="back"></button><button id="next"></button><button id="reload"></button>
@@ -201,7 +207,9 @@ function sketch(canvas,index){
  for(let i=0;i<39000;i++){fill(i%2?'#ffffff10':'#0002');ctx.fillRect(rand()*w,rand()*h,rand()*2,1)}
 }
 
-let state={cap:8,pins:[],freq:{},hidden:[],theme:0,marks:[],history:[],sleep:true,cpu:0,motion:true}
+const appearance={accent:'',shade:0,clockSize:96,radius:10,showClock:true,showDate:true,showCaption:true,showLinks:true}
+let detected=[],lastTrim=-10000
+let state={...appearance,ramValue:0,unit:'МБ',cap:8,pins:[],freq:{},hidden:[],theme:0,marks:[],history:[],sleep:true,cpu:0,motion:true}
 let tabs=[],active,serial=0,panel='',stats={},busy=false,timer,drawn=-1
 const labels={vault:'Пароли',route:'Смена IP',home:'Новая вкладка',cpu:'Ресурсы',marks:'Закладки',history:'История',theme:'Оформление',import:'Перенос данных'}
 labels.pins='Виджеты'
@@ -232,7 +240,7 @@ function optionsPanel(box){
  if(isTor){paragraph(box,'Системные настройки и обновления доступны в обычном окне.');return}
  action(box,'Браузер по умолчанию',()=>post('defaults'))
  let section=document.createElement('section');box.append(section)
- let title=document.createElement('b');title.textContent='Vetra · 0.2.0 · сборка 3';section.append(title)
+ let title=document.createElement('b');title.textContent='Vetra · 0.2.1 · сборка 4 · исправление навигации';section.append(title)
  paragraph(section,updateText).id='updateInfo'
  action(section,'Проверить обновления',()=>post('update'))
  paragraph(section,'Обновления с GitHub устанавливаются после закрытия всех окон. Профиль хранится отдельно.')
@@ -245,6 +253,12 @@ function note(text){
 }
 function theme(){
  let [name,b,c,a]=themes[state.theme]
+ a=state.accent||a
+ document.documentElement.style.setProperty('--radius',state.radius+'px')
+ $('#art').style.opacity=1-state.shade/100
+ $('#time').style.fontSize='min('+state.clockSize+'px,12vh)'
+ $('#time').hidden=!state.showClock;$('#date').hidden=!state.showDate
+ $('#caption').hidden=!state.showCaption;$('#links').hidden=!state.showLinks
  for(let [k,v] of Object.entries({a,b,c}))document.documentElement.style.setProperty('--'+k,v)
  document.body.classList.toggle('static',!state.motion)
  $('#caption').textContent='0'+(state.theme+1)+'   /   '+name
@@ -270,6 +284,10 @@ function sync(){
  post('layout',{panel:panel?310:0})
  toolbar()
 }
+function reloadTab(){
+ if(active.retryTab){go(active.url);return}
+ post('reload')
+}
 function toolbar(){
  if(document.activeElement!==$('#url'))$('#url').value=active.url
  $('#protocol').innerHTML=icon(!active.url?'search':active.url.startsWith('https:')?'lock':'web')
@@ -277,14 +295,14 @@ function toolbar(){
  $('#back').disabled=!active.back;$('#next').disabled=!active.next
  $('#star').disabled=!active.url
  $('#star').classList.toggle('on',state.marks.some(i=>i.url===active.url))
- button('#reload',active.loading?'close':'reload',active.loading?'Остановить':'Обновить',()=>post(active.loading?'stop':'reload'))
+ button('#reload',active.loading?'close':'reload',active.loading?'Остановить':'Обновить',()=>active.loading?post('stop'):reloadTab())
  $('#reload').disabled=!active.url
 }
 let tick=0
-function trimTabs(){
+function trimTabs(pressure=false){
  const live=tabs.filter(t=>t.url&&!t.rest&&!t.dropping)
- if(state.cap&&live.length>state.cap){
-  let extra=live.length-state.cap
+ if(pressure||(state.cap&&live.length>state.cap)){
+  let extra=Math.max(pressure?1:0,state.cap?live.length-state.cap:0)
   for(const t of live.filter(t=>t!==active&&!t.loading&&!t.playing&&!t.protected).sort((a,b)=>a.used-b.used)){
    if(extra--<=0)break
    t.dropping=true;post('discard',{id:t.id})
@@ -386,6 +404,8 @@ function vaultPanel(box){
   return
  }
  action(box,'Заблокировать',lockVault)
+ action(box,'Импорт паролей из CSV',()=>post('csv'))
+ paragraph(box,'CSV UTF-8 с колонками url, username, password. Совпадения сайта и логина пропускаются. После проверки удалите открытый CSV.')
  for(let [index,row] of vaultRows.entries()){
   let section=document.createElement('section');box.append(section)
   let title=document.createElement('b');title.textContent=row.site;section.append(title)
@@ -455,12 +475,17 @@ function openPanel(k){
  panel=panel===k?'':k
  post('watch',{value:panel==='cpu'})
  if(panel==='vault')post('vault',{op:'status'})
+ if(panel==='import')post('detect')
  if(panel)post('focus')
  render();sync()
+}
+function ramLimit(){
+ return state.ramValue*(state.unit==='ГБ'?1024:state.unit==='%'?(stats.physical||0)/100:1)
 }
 function metric(){
  if($('#stat')){
   $('#stat').textContent=(stats.ram??'…')+' МБ'
+  $('#ramInfo').textContent=ramLimit()?'Порог '+Math.ceil(ramLimit())+' МБ'+(stats.ram>ramLimit()?' · превышен':''):'Порог отключён'
   $('#coverage').textContent=state.cpu?'Под лимитом процессов: '+(stats.limited||0)+' из '+(stats.count||0):'Без ограничения CPU'
  }
 }
@@ -476,15 +501,41 @@ function render(){
  if(panel==='route')return routePanel(box)
  if(panel==='pins')return pinsPanel(box)
  if(panel==='cpu'){
-  append('<section>Память процессов WebView2<div id="stat"></div><p>Сумма рабочих наборов. Общие страницы могут учитываться несколько раз.</p></section><section><label>Лимит CPU<select id="cpu"><option value="0">Выкл.</option><option value="10">10 %</option><option value="25">25 %</option><option value="50">50 %</option><option value="75">75 %</option></select></label><p id="coverage"></p></section><section><label class="row">Сон фоновых вкладок<input style="width:auto" type="checkbox" id="sleep"></label><p>Приостанавливает неактивные страницы для экономии памяти. Звук и уведомления могут остановиться.</p></section>')
-  append('<section><label>Вкладок в памяти<select id="cap"><option>4</option><option>8</option><option>16</option><option>32</option><option value="0">Без лимита</option></select></label><p id="tabCount"></p><p>Старые вкладки загружаются заново. Введённые данные могут потеряться. Правый клик по вкладке защищает её от выгрузки. Вкладки со звуком остаются в памяти.</p></section>')
-  $('#cap').value=state.cap;$('#cap').onchange=e=>{state.cap=+e.target.value;save();trimTabs()}
+  append('<section>Память WebView2<div id="stat"></div><p id="ramInfo"></p></section>')
+  append('<form id="limits" class="stack"><label>Порог памяти<div class="row"><input id="ramValue" type="number" min="0" step="any" required><select id="unit" aria-label="Единицы памяти"><option>МБ</option><option>ГБ</option><option>%</option></select></div></label><label>Лимит CPU, %<input id="cpu" type="number" min="0" max="100" step="1" required></label><span id="coverage"></span><label>Вкладок в памяти<input id="cap" type="number" min="0" step="1" required></label><p id="tabCount"></p><button class="action" type="submit">Применить</button></form>')
+  append('<p>0 отключает соответствующий лимит. Процент памяти считается от всей ОЗУ. При превышении порога выгружается одна фоновая страница за проверку. Общая память процессов может учитываться повторно.</p><section><label class="row">Сон фоновых вкладок<input style="width:auto" type="checkbox" id="sleep"></label><p>Несохранённые данные при выгрузке могут потеряться. Правый клик по вкладке защищает её. Активные вкладки и вкладки со звуком не выгружаются.</p></section>')
+  $('#cap').value=state.cap;$('#cpu').value=state.cpu;$('#sleep').checked=state.sleep
+  $('#unit').value=state.unit;$('#ramValue').value=state.ramValue
+  $('#limits').onsubmit=e=>{
+   e.preventDefault()
+   let value=+$('#ramValue').value,unit=$('#unit').value,cap=+$('#cap').value
+   if(unit==='%'&&value>100)return note('Порог ОЗУ должен быть от 0 до 100 %')
+   if(!Number.isSafeInteger(cap))return note('Введите целое число вкладок')
+   Object.assign(state,{cap,cpu:+$('#cpu').value,ramValue:value,unit})
+   post('monitor',{value:value>0});post('cpu',{value:state.cpu})
+   save();trimTabs();metric();note('Настройки сохранены')
+  }
   trimTabs()
-  $('#cpu').value=state.cpu;$('#sleep').checked=state.sleep
-  $('#cpu').onchange=e=>{state.cpu=+e.target.value;post('cpu',{value:state.cpu});save();metric()}
+
   $('#sleep').onchange=e=>{state.sleep=e.target.checked;post('sleep',{value:state.sleep});save()}
   metric()
  }else if(panel==='theme'){
+  const addControl=(name,element)=>{
+   let label=document.createElement('label');label.className='row';label.textContent=name;label.append(element);box.append(label)
+  }
+  const range=(key,title,min,max)=>{
+   const el=document.createElement('input');el.type='range';el.min=min;el.max=max;el.value=state[key];el.style.width='120px'
+   el.oninput=()=>{state[key]=+el.value;theme()};el.onchange=save;addControl(title,el)
+  }
+  const color=document.createElement('input');color.type='color';color.style.cssText='width:65px;height:32px';color.value=state.accent||themes[state.theme][3]
+  color.oninput=()=>{state.accent=color.value;theme()};color.onchange=save;addControl('Цвет акцента',color)
+  range('shade','Затемнение',0,100);range('clockSize','Размер часов',36,100);range('radius','Скругление',0,24)
+  for(const [key,title] of [['showClock','Часы'],['showDate','Дата'],['showCaption','Название темы'],['showLinks','Виджеты']]){
+   const el=document.createElement('input');el.type='checkbox';el.style.width='auto';el.checked=state[key]
+   el.onchange=()=>{state[key]=el.checked;theme();save()};addControl(title,el)
+  }
+  action(box,'Сбросить оформление',()=>{Object.assign(state,appearance,{theme:0,motion:true});theme();save();render()})
+
   themes.forEach(([name],i)=>{
    let b=document.createElement('button')
    b.className='preview'+(i===state.theme?' on':'')
@@ -496,11 +547,15 @@ function render(){
   $('#motion').checked=state.motion
   $('#motion').onchange=e=>{state.motion=e.target.checked;theme();save()}
  }else if(panel==='import'){
-  append('<p>Добавить закладки и историю из всех стандартных профилей Windows текущего пользователя. Закройте исходный браузер перед переносом.</p><p>До 10 000 адресов каждого вида. Без папок, паролей и файлов cookie. Совпадения по адресу пропускаются.</p>')
-  for(let ff of [false,true]){
-   let b=button(box,'import',ff?'Mozilla Firefox':'Google Chrome',()=>{busy=true;render();post('import',{ff})})
+  append('<p>Закладки и история из стандартных профилей. Закройте исходный браузер перед переносом.</p>')
+  for(const src of detected){
+   let b=button(box,'import',src.name,()=>{busy=true;render();post('import',{index:src.index})})
    b.className='item';b.append(b.title);b.disabled=busy
   }
+  if(!detected.length)paragraph(box,'Стандартные профили не найдены.')
+  action(box,'Обновить список',()=>post('detect'))
+  action(box,'Перенести пароли из CSV',()=>openPanel('vault'))
+  paragraph(box,'Разблокируйте хранилище и выберите CSV из браузера. Пароли в файле открыты. Удалите файл после проверки переноса.')
   if(busy)append('<p>Читаем профили…</p>')
  }else{
   let key=panel
@@ -528,6 +583,8 @@ function render(){
  }
 }
 function receive(m){
+ if(m.sources){detected=m.sources;if(panel==='import')render();return}
+ if(m.importedPasswords!==undefined)note('Добавлено паролей: '+m.importedPasswords)
  if(m.update){updateText=m.update;if($('#updateInfo'))$('#updateInfo').textContent=updateText;return}
  if(m.discarded||m.retained||m.audioId){
   const t=tabs.find(x=>x.id===(m.discarded||m.retained||m.audioId))
@@ -562,6 +619,7 @@ function receive(m){
   }
   if(isTor)$('#caption').textContent='TOR   /   ОТДЕЛЬНЫЙ ПРОФИЛЬ'
   post('sleep',{value:state.sleep});if(state.cpu)post('cpu',{value:state.cpu})
+  post('monitor',{value:state.ramValue>0})
  }
  if(m.open)newTab(m.open)
  if(m.error){busy=false;note(m.error);if(panel==='import')render()}
@@ -575,7 +633,12 @@ function receive(m){
   save();render();toolbar()
   note('Добавлено закладок: '+n[0]+', страниц: '+n[1]+(m.data.errors?'. Часть файлов недоступна. Закройте браузер и повторите.':n[0]+n[1]?'':'. Нет новых данных в стандартных профилях.'))
  }
- if(m.ram!==undefined){stats=m;metric()}
+ if(m.ram!==undefined){
+  stats=m;metric()
+  if(ramLimit()>0&&m.ram>ramLimit()&&performance.now()-lastTrim>=2400){
+   lastTrim=performance.now();trimTabs(true)
+  }
+ }
  if(m.key){
   switch(m.key){
    case 84:newTab();post('focus');break
@@ -583,7 +646,7 @@ function receive(m){
    case 87:close(active);break
    case 72:openPanel('history');break
    case 9:activate(tabs[(tabs.indexOf(active)+1)%tabs.length]);break
-   default:post('reload')
+   default:reloadTab()
   }
  }
  let t=tabs.find(i=>i.id===(m.id||m.done||m.loading))
@@ -600,7 +663,7 @@ function receive(m){
    if(panel==='history')render()
   }
  }
- if(m.done||m.loading)t.loading=!!m.loading
+ if(m.done||m.loading){t.loading=!!m.loading;t.retryTab=!!m.retryTab}
  if(m.done)trimTabs()
  if(t===active)toolbar()
 }
@@ -630,3 +693,4 @@ $('#url').onblur=()=>$('#url').value=active?.url||''
 document.onkeydown=e=>{if(e.key==='Escape'){if(panel)openPanel(panel);document.activeElement.blur()}}
 if(host){host.addEventListener('message',e=>receive(e.data));post('ready')}else receive({state:{}})
 </script></html>
+
