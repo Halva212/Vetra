@@ -62,7 +62,10 @@ void layout(){
         ComPtr<ICoreWebView2_3> v;
         if(SUCCEEDED(t.view.As(&v))){
             if(visible||!sleepMode){
-                if(t.sleeping)v->Resume();
+                if(t.sleeping){
+                    HRESULT resumed=v->Resume();
+                    if(smoke)send({{"resumed",SUCCEEDED(resumed)!=0}});
+                }
                 t.sleeping=false;
             }else if(!t.sleeping){
                 t.sleeping=SUCCEEDED(v->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
@@ -90,13 +93,19 @@ void meter(){
         ComPtr<ICoreWebView2ProcessInfo> info;
         if(FAILED(list->GetValueAtIndex(i,&info)))continue;
         INT32 pid=0;info->get_ProcessId(&pid);
-        HANDLE h=OpenProcess(PROCESS_QUERY_INFORMATION|PROCESS_VM_READ|(cpu?PROCESS_SET_QUOTA|PROCESS_TERMINATE:0),FALSE,pid);
+        HANDLE h=OpenProcess(PROCESS_QUERY_INFORMATION|PROCESS_VM_READ,FALSE,pid);
         if(!h)continue;
         PROCESS_MEMORY_COUNTERS pm{};
         if(GetProcessMemoryInfo(h,&pm,sizeof pm))ram+=pm.WorkingSetSize;
-        BOOL in=FALSE;
-        if(cpu&&job&&IsProcessInJob(h,job,&in)&&(in||AssignProcessToJobObject(job,h)))++limited;
         CloseHandle(h);
+        if(cpu&&job){
+            HANDLE target=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_SET_QUOTA|PROCESS_TERMINATE,FALSE,pid);
+            if(target){
+                BOOL in=FALSE;
+                if(IsProcessInJob(target,job,&in)&&(in||AssignProcessToJobObject(job,target)))++limited;
+                CloseHandle(target);
+            }
+        }
     }
     send({{"ram",ram/1048576},{"limited",limited},{"count",n}});
 }
@@ -185,8 +194,11 @@ void command(J j){
     int id=j.value("id",0);
     View* v=tabs.count(id)?tabs.at(id).view.Get():nullptr;
     if(cmd=="ready"){
+        if(smoke)SetTimer(hwnd,2,22000,nullptr);
         auto state=readJson(home/L"library.json");
         send({{"state",state.is_object()?state:J::object()}});
+    }else if(cmd=="finish"&&smoke){
+        PostMessage(hwnd,WM_CLOSE,0,0);
     }else if(cmd=="save"){
         auto tmp=home/L"library.tmp";
         std::ofstream out(tmp,std::ios::binary);
@@ -247,10 +259,12 @@ HRESULT setup(HRESULT,Controller* c){
     auto h=FindResource(nullptr,MAKEINTRESOURCE(101),RT_RCDATA);
     S html((char*)LockResource(LoadResource(nullptr,h)),SizeofResource(nullptr,h));
     if(smoke)html+=R"(<script>
-        setTimeout(()=>{post('cpu',{value:50});go('http://127.0.0.1:18761/')},1500)
-        setTimeout(()=>newTab(),5000)
-        setTimeout(()=>activate(tabs[0]),8500)
-        setTimeout(()=>post('cpu',{value:0}),10500)
+        host.addEventListener('message',({data:m})=>{
+            if(m.state){post('cpu',{value:50});go('http://127.0.0.1:18761/')}
+            if(m.done)setTimeout(()=>newTab(),600)
+            if(m.suspended)setTimeout(()=>activate(tabs[0]),700)
+            if(m.resumed){post('cpu',{value:0});setTimeout(()=>post('finish'),700)}
+        })
     </script>)";
     ui.view->NavigateToString(wide(html).c_str());
     SetTimer(hwnd,1,2500,nullptr);return S_OK;
@@ -296,7 +310,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     BOOL dark=TRUE;DwmSetWindowAttribute(hwnd,20,&dark,sizeof dark);
     COLORREF color=RGB(9,24,26);DwmSetWindowAttribute(hwnd,35,&color,sizeof color);
     ShowWindow(hwnd,smoke?SW_SHOWNOACTIVATE:SW_SHOW);
-    if(smoke)SetTimer(hwnd,2,18000,nullptr);
+    if(smoke)SetTimer(hwnd,2,40000,nullptr);
     if(FAILED(CreateCoreWebView2EnvironmentWithOptions(nullptr,(home/L"Web").c_str(),nullptr,
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [](HRESULT,ICoreWebView2Environment* e){
