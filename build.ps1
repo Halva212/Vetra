@@ -1,4 +1,4 @@
-param([switch]$VaultTest,[switch]$ShortcutTest)
+param([switch]$VaultTest,[switch]$ShortcutTest,[switch]$IntegrationTest)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 New-Item -ItemType Directory -Force obj | Out-Null
@@ -11,6 +11,11 @@ FetchFile https://raw.githubusercontent.com/nlohmann/json/v3.11.3/single_include
 tar.exe -xf obj/sdk.zip -C obj build/native
 $vs = & "$([Environment]::GetFolderPath('ProgramFilesX86'))\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs){throw 'Install Visual Studio Desktop development with C++'}
+if ($IntegrationTest) {
+    cmd.exe /d /c "call ""$vs\VC\Auxiliary\Build\vcvars64.bat"" && cl /nologo /std:c++20 /utf-8 /EHsc /O2 /MT /DUNICODE /D_UNICODE /Iobj /Foobj\test_integration.obj /Feobj\test_integration.exe test_integration.cpp winsqlite3.lib advapi32.lib shell32.lib user32.lib && obj\test_integration.exe signature"
+    if ($LASTEXITCODE){throw 'Integration test failed'}
+    return
+}
 if ($ShortcutTest) {
     cmd.exe /d /c "call ""$vs\VC\Auxiliary\Build\vcvars64.bat"" && cl /nologo /std:c++20 /utf-8 /EHsc /O2 /MT /DUNICODE /D_UNICODE /Foobj\test_shortcut.obj /Feobj\test_shortcut.exe test_shortcut.cpp ole32.lib user32.lib shell32.lib && obj\test_shortcut.exe"
     if ($LASTEXITCODE){throw 'Shortcut test failed'}

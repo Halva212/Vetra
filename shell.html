@@ -205,6 +205,38 @@ let state={cap:8,pins:[],freq:{},hidden:[],theme:0,marks:[],history:[],sleep:tru
 let tabs=[],active,serial=0,panel='',stats={},busy=false,timer,drawn=-1
 const labels={vault:'Пароли',route:'Смена IP',home:'Новая вкладка',cpu:'Ресурсы',marks:'Закладки',history:'История',theme:'Оформление',import:'Перенос данных'}
 labels.pins='Виджеты'
+labels.options='Настройки'
+paths.options='M3 7h3m4 0h11M3 17h11m4 0h3M6 4h4v6H6zM14 14h4v6h-4z'
+const engines=new Map([
+ ['Google','https://www.google.com/search?q='],
+ ['Яндекс','https://yandex.ru/search/?text='],
+ ['DuckDuckGo','https://duckduckgo.com/?q='],
+ ['Bing','https://www.bing.com/search?q=']
+])
+let updateText='Проверка выполняется в фоне при запуске.'
+function searchLabel(){
+ if(!engines.has(state.engine))state.engine='Google'
+ $('#query').placeholder='Поиск · '+state.engine
+ $('#url').placeholder='Адрес или поиск · '+state.engine
+}
+function optionsPanel(box){
+ let label=document.createElement('label')
+ label.textContent='Поисковая система'
+ const select=document.createElement('select')
+ select.id='engine'
+ for(const name of engines.keys())select.add(new Option(name,name))
+ select.value=state.engine
+ select.onchange=()=>{state.engine=select.value;searchLabel();save()}
+ label.append(select);box.append(label)
+ paragraph(box,'Для адресной строки и новой вкладки.')
+ if(isTor){paragraph(box,'Системные настройки и обновления доступны в обычном окне.');return}
+ action(box,'Браузер по умолчанию',()=>post('defaults'))
+ let section=document.createElement('section');box.append(section)
+ let title=document.createElement('b');title.textContent='Vetra · 0.2.0 · сборка 3';section.append(title)
+ paragraph(section,updateText).id='updateInfo'
+ action(section,'Проверить обновления',()=>post('update'))
+ paragraph(section,'Обновления с GitHub устанавливаются после закрытия всех окон. Профиль хранится отдельно.')
+}
 const post=(cmd,extra={})=>host?.postMessage({cmd,id:active?.id||0,...extra})
 const save=()=>post('save',{state})
 function note(text){
@@ -300,7 +332,7 @@ function newTab(url=''){
 function go(raw){
  let s=raw.trim()
  if(!s)return
- if(!/^https?:\/\//i.test(s))s=/^(localhost|[^/\s]+\.[^/\s]+)(:\d+)?(\/.*)?$/i.test(s)?'https://'+s:'https://www.google.com/search?q='+encodeURIComponent(s)
+ if(!/^https?:\/\//i.test(s))s=/^(localhost|[^/\s]+\.[^/\s]+)(:\d+)?(\/.*)?$/i.test(s)?'https://'+s:engines.get(state.engine)+encodeURIComponent(s)
  try{s=new URL(s).href}catch{return note('Проверьте адрес')}
  if(!/^https?:\/\//.test(s))return
  document.activeElement.blur()
@@ -440,6 +472,7 @@ function render(){
  button(box.firstChild,'close','Закрыть',()=>openPanel(panel))
  const append=s=>box.insertAdjacentHTML('beforeend',s)
  if(panel==='vault')return vaultPanel(box)
+ if(panel==='options')return optionsPanel(box)
  if(panel==='route')return routePanel(box)
  if(panel==='pins')return pinsPanel(box)
  if(panel==='cpu'){
@@ -495,6 +528,7 @@ function render(){
  }
 }
 function receive(m){
+ if(m.update){updateText=m.update;if($('#updateInfo'))$('#updateInfo').textContent=updateText;return}
  if(m.discarded||m.retained||m.audioId){
   const t=tabs.find(x=>x.id===(m.discarded||m.retained||m.audioId))
   if(!t)return
@@ -519,7 +553,7 @@ function receive(m){
  }
  if(m.state){
   isTor=!!m.tor
-  Object.assign(state,m.state);newTab(m.proxyTest?'http://127.0.0.1:18762/':'')
+  Object.assign(state,m.state);searchLabel();newTab(m.proxyTest?'http://127.0.0.1:18762/':'')
   if(m.initial){active.url=m.initial;active.loading=true;sync()}
   theme()
   if(m.pending){

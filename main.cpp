@@ -9,6 +9,8 @@
 #include "vault.hpp"
 #include "route.hpp"
 #include "shortcut.hpp"
+#include "defaults.hpp"
+#include "updates.hpp"
 #include <map>
 #include <thread>
 #include <memory>
@@ -58,6 +60,18 @@ bool sleepMode=true, importing=false;
 bool smoke=false;
 bool bench=false,tor=false,proxyTest=false,watch=false;
 bool tabsTest=false;
+bool regular(){return !tor&&!smoke&&!bench&&!proxyTest&&!tabsTest;}
+std::atomic<bool> checking=false;
+void checkUpdate(){
+    if(!regular()||checking.exchange(true))return;
+    auto stage=updates::stagePath(Route::executable().parent_path());
+    auto target=hwnd;
+    std::thread([stage,target](){
+        int status=0;
+        try{status=updates::check(stage)?2:1;}catch(...){}
+        PostMessage(target,WM_APP+4,status,0);
+    }).detach();
+}
 Route route;
 Vault vault;
 void timers(){
@@ -267,8 +281,15 @@ void command(J j){
               {"pending",utf8(pendingInput)},{"submitted",submitted},{"initial",launchUrl}});
         for(auto& event:startupEvents)send(event);
         startupEvents.clear();
-        if(!tor&&!smoke&&!bench&&!proxyTest&&!tabsTest&&launchUrl.empty())
-            PostMessage(hwnd,WM_APP+2,0,0);
+        if(regular()){
+            SetTimer(hwnd,5,12000,nullptr);
+            if(launchUrl.empty())PostMessage(hwnd,WM_APP+2,0,0);
+        }
+    }else if(cmd=="defaults"&&regular()){
+        PostMessage(hwnd,WM_APP+3,0,0);
+    }else if(cmd=="update"&&regular()){
+        send({{"update","Проверяем обновления…"}});
+        checkUpdate();
     }else if(cmd=="vault"){
         try{
             auto result=vault.action(j);
@@ -398,12 +419,31 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
             return 0;
         }
         case WM_APP:send({{"key",int(w)}});return 0;
-        case WM_APP+2:shortcut::prompt(h,home,Route::executable());return 0;
+        case WM_APP+2:
+            shortcut::prompt(h,home,Route::executable());
+            defaults::offer(h,home,Route::executable());return 0;
+        case WM_APP+3:defaults::offer(h,home,Route::executable(),true);return 0;
+        case WM_APP+4:
+            checking=false;
+            send({{"update",w==2?"Обновление готово. Закройте Vetra и окно Tor для установки.":
+                w==1?"Установлена последняя сборка.":"Обновление не проверено. Проверьте сеть и доступ к папке Vetra."}});
+            return 0;
+        case WM_COPYDATA:{
+            auto data=(COPYDATASTRUCT*)l;
+            if(!regular()||!data||data->dwData!=0x56545241||!data->lpData||
+               data->cbData<2||data->cbData>65536||data->cbData%2)return FALSE;
+            W url((wchar_t*)data->lpData,data->cbData/sizeof(wchar_t));
+            if(!defaults::validUrl(url))return FALSE;
+            J event={{"open",utf8(url)}};
+            if(shellReady)send(event);else startupEvents.push_back(event);
+            return TRUE;
+        }
         case WM_APP+1:{std::unique_ptr<J> j((J*)l);importing=false;send(*j);return 0;}
         case WM_TIMER:
             if(w==2){if(proxyTest)PostQuitMessage(8);else DestroyWindow(h);}
             else if(w==3){KillTimer(h,3);vault.lock();send({{"locked",true}});}
             else if(w==4){if(route.process&&WaitForSingleObject(route.process,0)==WAIT_OBJECT_0)DestroyWindow(h);}
+            else if(w==5){SetTimer(h,5,6*60*60*1000,nullptr);checkUpdate();}
             else meter();
             return 0;
         case WM_SIZE:
@@ -424,6 +464,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     home=local()/L"Vetra";
+    if(W(args).starts_with(L"--apply-update "))
+        return updates::apply(Route::executable(),wcstoul(args+15,nullptr,10));
     if(W(args)==L"--test-import"){
         J r=J::array({importProfiles("fixtures/Chrome",false),importProfiles("fixtures/Firefox",true)});
         std::ofstream("result.json")<<dump(r);return 0;
@@ -433,7 +475,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     if(tabsTest)home=fs::absolute(L"obj/tabs-test");
     bench=W(args)==L"--bench";
     if(bench)launchUrl="http://127.0.0.1:18762/";
-    else if(web(utf8(args)))launchUrl=utf8(args);
+    else launchUrl=utf8(defaults::urlArgument(GetCommandLineW()));
     tor=W(args)==L"--tor";
     proxyTest=W(args)==L"--proxy-test";
     if(bench)home=fs::absolute(L"bench-data");
@@ -444,8 +486,24 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     vault.init(home/L"vault.vtr");
     auto mutex=CreateMutex(nullptr,FALSE,tabsTest?L"Local\\VetraTestTabs":tor?L"Local\\VetraTor":bench?L"Local\\VetraBench":proxyTest?L"Local\\VetraProxyTest":smoke?L"Local\\VetraDemo":L"Local\\VetraBrowser");
     if(GetLastError()==ERROR_ALREADY_EXISTS){
-        auto h=FindWindow(L"VetraFrame",tor?L"Vetra · Tor":L"Vetra");ShowWindow(h,SW_RESTORE);SetForegroundWindow(h);return 0;
+        HWND h=nullptr;
+        for(int i=0;i<80&&!h;i++){
+            h=FindWindow(L"VetraFrame",tor?L"Vetra · Tor":L"Vetra");
+            if(!h)Sleep(50);
+        }
+        if(h){
+            if(regular()&&!launchUrl.empty()){
+                auto url=wide(launchUrl);
+                COPYDATASTRUCT data{0x56545241,DWORD(url.size()*sizeof(wchar_t)),url.data()};
+                DWORD_PTR result=0;
+                SendMessageTimeout(h,WM_COPYDATA,0,(LPARAM)&data,SMTO_ABORTIFHUNG,5000,&result);
+            }
+            if(IsIconic(h))ShowWindow(h,SW_RESTORE);
+            SetForegroundWindow(h);
+        }
+        return 0;
     }
+    if(regular())DeleteFileW((Route::executable().parent_path()/L".VetraApply.exe").c_str());
     if(tor||proxyTest){
         if(proxyTest)route.port=18763;
         else if(!route.start(home/L"Data")){
@@ -488,6 +546,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
     for(auto& [id,t]:tabs)if(t.ctl)t.ctl->Close();
     tabs.clear();
     if(ui.ctl)ui.ctl->Close();
-    ui={};env.Reset();CloseHandle(job);CloseHandle(mutex);CoUninitialize();return int(msg.wParam);
+    ui={};env.Reset();CloseHandle(job);
+    if((regular()||tor)&&!checking)updates::onExit(Route::executable());
+    CloseHandle(mutex);CoUninitialize();return int(msg.wParam);
 }
 
