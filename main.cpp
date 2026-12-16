@@ -8,6 +8,7 @@
 #include "import.hpp"
 #include "vault.hpp"
 #include "route.hpp"
+#include "shortcut.hpp"
 #include <map>
 #include <thread>
 #include <memory>
@@ -266,6 +267,8 @@ void command(J j){
               {"pending",utf8(pendingInput)},{"submitted",submitted},{"initial",launchUrl}});
         for(auto& event:startupEvents)send(event);
         startupEvents.clear();
+        if(!tor&&!smoke&&!bench&&!proxyTest&&!tabsTest&&launchUrl.empty())
+            PostMessage(hwnd,WM_APP+2,0,0);
     }else if(cmd=="vault"){
         try{
             auto result=vault.action(j);
@@ -395,6 +398,7 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
             return 0;
         }
         case WM_APP:send({{"key",int(w)}});return 0;
+        case WM_APP+2:shortcut::prompt(h,home,Route::executable());return 0;
         case WM_APP+1:{std::unique_ptr<J> j((J*)l);importing=false;send(*j);return 0;}
         case WM_TIMER:
             if(w==2){if(proxyTest)PostQuitMessage(8);else DestroyWindow(h);}

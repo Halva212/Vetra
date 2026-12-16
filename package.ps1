@@ -7,8 +7,9 @@ if (!(Test-Path $tor)) {
 if ((Get-FileHash $tor).Hash -ne 'A604C095282582FB7A466A47C945715F0EA148CBE8BBFE71A070970C702DBBD9') {
     throw 'Tor bundle checksum mismatch'
 }
-New-Item -ItemType Directory -Force obj/dist | Out-Null
-tar.exe -xf $tor -C obj/dist tor/tor.exe docs
+$folder = 'obj/dist/Vetra'
+New-Item -ItemType Directory -Force $folder | Out-Null
+tar.exe -xf $tor -C $folder tor/tor.exe docs
 if ($LASTEXITCODE) {throw 'Failed to extract Tor'}
-Copy-Item Vetra.exe,README.md,preview.png,*-LICENSE.txt obj/dist -Force
-Compress-Archive -Path obj/dist/* -DestinationPath Vetra-Windows-x64.zip -Force
+Copy-Item Vetra.exe,README.md,preview.png,*-LICENSE.txt $folder -Force
+Compress-Archive -Path $folder -DestinationPath Vetra-Windows-x64.zip -Force

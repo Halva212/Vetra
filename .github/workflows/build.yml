@@ -10,6 +10,7 @@ jobs:
       - run: ./build.ps1
       - run: python test_import.py
       - run: ./build.ps1 -VaultTest
+      - run: ./build.ps1 -ShortcutTest
       - run: ./package.ps1
       - uses: actions/upload-artifact@v6
         with:
