@@ -18,3 +18,23 @@ jobs:
             Vetra.exe
             *-LICENSE.txt
             Vetra-Windows-x64.zip
+      - name: Check browser runtime
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe")) {
+            curl.exe -fsSL "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -o setup-wv.exe
+            if ((Get-AuthenticodeSignature ./setup-wv.exe).Status -ne 'Valid') {throw 'Invalid installer'}
+            Start-Process ./setup-wv.exe -ArgumentList '/silent','/install' -WindowStyle Hidden -Wait
+          }
+      - run: python test_tabs.py
+      - run: python test_route.py
+      - run: python test_browser.py
+      - name: Benchmark against Firefox Developer Edition
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          curl.exe -fsSL 'https://download.mozilla.org/?product=firefox-devedition-latest-ssl&os=win64&lang=en-US' -o firefox-setup.exe
+          if ((Get-AuthenticodeSignature ./firefox-setup.exe).Status -ne 'Valid') {throw 'Invalid installer'}
+          Start-Process ./firefox-setup.exe -ArgumentList '/S' -WindowStyle Hidden -Wait
+          (Get-Item 'C:\Program Files\Firefox Developer Edition\firefox.exe').VersionInfo.ProductVersion
+          python -m pip install psutil
+          python -u benchmark.py
